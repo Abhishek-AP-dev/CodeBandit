@@ -5,8 +5,9 @@ import json
 import re
 import shlex
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
+
+import defusedxml.ElementTree as ET  # Safe against XML attacks (Bandit B314); same API as xml.etree.
 
 import analyzer  # analyzer.call_model is used (not imported directly), so tests can swap in the fake AI.
 from ai_client import AIError

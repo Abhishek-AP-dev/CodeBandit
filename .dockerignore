@@ -1,0 +1,8 @@
+# Never copied into the app image. .env holds your API key: it's passed in at run time instead.
+.env
+.git
+.venv
+__pycache__
+sandbox_runs
+.pytest_cache
+.ruff_cache

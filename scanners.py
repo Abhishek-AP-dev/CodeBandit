@@ -8,8 +8,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
+
+import defusedxml.ElementTree as ET  # Safe against XML attacks (Bandit B314); same API as xml.etree.
 
 from prescan import make_finding
 

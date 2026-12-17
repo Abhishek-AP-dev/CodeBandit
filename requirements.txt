@@ -6,3 +6,4 @@ requests
 bandit
 pip-audit
 flawfinder
+defusedxml

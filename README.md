@@ -2,7 +2,7 @@
 
 A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a local model through Ollama, to find security problems in code you own.
 
-**Status: Phase 10 done.** Paste code or upload files (or a `.zip` of a small project), click **Scan**, and get a scored security report. Optionally run the code in a locked-down Docker sandbox to prove bugs with sanitizers and pytest. Then generate a security test plan and download it as a pytest file, and ask follow-up questions about the report in a chat.
+**Status: Phase 11 done.** Paste code or upload files (or a `.zip` of a small project), click **Scan**, and get a scored security report. Optionally run the code in a locked-down Docker sandbox to prove bugs with sanitizers and pytest. Then generate a security test plan and download it as a pytest file, and ask follow-up questions about the report in a chat.
 
 ### How a scan works
 
@@ -50,15 +50,17 @@ Up to 50 files, 3,000 lines in total, and 200 KB per file. Supported files: `.py
 | `ai_client.py` | `call_model(...)`, the only file that talks to an AI. Gemini with a 60-second timeout and one retry with backoff, falling back to the local Ollama model, with a friendly `AIError` for every failure |
 | `config.py` | Loads `.env`, picks the AI provider, and stops with a clear message if a needed setting is missing |
 | `.streamlit/config.toml` | Hides Python stack traces from the page |
-| `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest, requests, bandit, pip-audit, flawfinder |
+| `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest, requests, bandit, pip-audit, flawfinder, defusedxml (safe XML parsing for cppcheck and pytest reports) |
 | `.env.example` | Template for your settings: `AI_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `OLLAMA_MODEL`, `OLLAMA_URL` |
 | `.gitignore` | Keeps `.env`, `.venv/`, `__pycache__/`, `sandbox_runs/` and `.ruff_cache/` out of git |
-| `Jenkinsfile`, `Dockerfile.jenkins`, `docker-compose.yml` | The CI pipeline: install, lint with ruff, run the tests |
+| `Jenkinsfile`, `Dockerfile.jenkins` | The CI pipeline: install, lint, unit tests, prompt check, Bandit self-scan and smoke test |
+| `Dockerfile`, `.dockerignore` | The app's own container (Python 3.11, cppcheck, an ordinary user). `.env` is never copied into it |
+| `docker-compose.yml` | Two services: `jenkins` on port 60012 and `app` on port 60011 |
 | `samples/vulnerable_login.py` | A deliberately insecure single file to scan |
 | `samples/sample_project/` | A deliberately insecure 5-file project to zip and upload |
 | `samples/buffer.cpp`, `samples/buffer.hpp` | Deliberately insecure C++: buffer overflow, use-after-free, signed overflow and command injection |
 | `samples/test_network.py` | A pytest file that tries to reach the internet, to prove the sandbox has no network |
-| `tests/` | 105 unit tests. `fake_ai_client.py` stands in for the AI, so the tests need no key or internet |
+| `tests/` | 108 unit tests, including `test_prompts.py` for the prompt check stage. `fake_ai_client.py` stands in for the AI, so the tests need no key or internet |
 
 ## Setup (Windows, PowerShell)
 
@@ -250,7 +252,7 @@ Every change can be tested automatically, so a later phase can't quietly break a
 1. Start Jenkins (the first run downloads the Jenkins image):
 
    ```powershell
-   docker compose up --build -d
+   docker compose up --build -d jenkins
    ```
 
 2. Open http://localhost:60012. For the first-time password, run:
@@ -261,6 +263,29 @@ Every change can be tested automatically, so a later phase can't quietly break a
 
 3. Choose **Install suggested plugins**, and create your admin user.
 4. Click **New Item**, then **Pipeline**. Under **Pipeline**, choose **Pipeline script from SCM**, then **Git**. Enter your GitHub repo URL and branch, and set **Script Path** to `Jenkinsfile`.
-5. Click **Build Now**. The three stages, **Install dependencies**, **Lint** and **Unit tests**, should all turn green.
+5. Click **Build Now**. All six stages should turn green:
+
+   | Stage | What it checks |
+   |---|---|
+   | Install dependencies | A fresh venv with everything in `requirements.txt`, plus ruff |
+   | Lint | `ruff check .` |
+   | Unit tests | `pytest tests/`, with the fake AI client and a mocked sandbox, so no key, internet or Docker is needed |
+   | Prompt check | `tests/test_prompts.py`: all five `*_SYSTEM_PROMPT` constants exist, each uses ICCO, and the analysis prompt lists every catalog ID |
+   | Self security scan | `bandit -r . -x ./tests,./samples,./.venv,./sandbox_runs -ll`: Code Bandit checks its own code for Medium and High issues |
+   | Smoke test | Starts Streamlit in the background and checks `http://localhost:8501/_stcore/health` returns `ok` |
+
+**Showing a red build (regression test):** in `prescan.py`, change `_keyword_is_true(node, "shell")` to `False`, which deletes the `shell=True` rule. Commit, push and **Build Now**: **Unit tests** turns red, because `test_prescan.py` expects `shell=True` to be found. Undo the change, push and build again to turn it green.
 
 To stop Jenkins, run `docker compose down`. Your jobs are kept in the `jenkins_home` volume.
+
+## Option B: run the app in Docker
+
+Instead of `streamlit run app.py`, you can run the app in its own container:
+
+```powershell
+docker compose up --build -d app
+```
+
+Open http://localhost:60011. Your `.env` is read when the container starts, and `.dockerignore` keeps it out of the image, so the key is never built in. The container uses `http://host.docker.internal:11434` to reach Ollama on your laptop. Stop it with `docker compose stop app`.
+
+**Dynamic tests don't run in the container.** The sandbox needs to start Docker containers, and giving a container control of Docker is itself a security risk: it could then start any container with full access to your laptop. So the checkbox shows "Dynamic tests skipped: Docker isn't available." Run `streamlit run app.py` on your laptop to use the sandbox.

@@ -1,4 +1,5 @@
-# Starts Jenkins at http://localhost:60012. Run: docker compose up --build -d
+# Jenkins:  docker compose up --build -d jenkins   -> http://localhost:60012
+# The app:  docker compose up --build -d app       -> http://localhost:60011
 services:
   jenkins:
     build:
@@ -8,6 +9,17 @@ services:
       - "60012:8080"
     volumes:
       - jenkins_home:/var/jenkins_home  # Keeps jobs and settings when the container restarts.
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "60011:8501"
+    env_file: .env  # Your key is read at run time; it's never copied into the image.
+    environment:
+      # Inside a container, "localhost" is the container itself; this name reaches Ollama on your laptop.
+      OLLAMA_URL: http://host.docker.internal:11434
 
 volumes:
   jenkins_home:
