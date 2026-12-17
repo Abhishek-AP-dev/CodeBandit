@@ -11,15 +11,15 @@ from analyzer import (
 )
 from inputs import is_requirements, is_unsafe_path, language_of
 from prescan import prescan_python, scan_secrets, syntax_error_line
-from scanners import run_bandit, run_pip_audit
+from scanners import run_bandit, run_cppcheck, run_flawfinder, run_pip_audit
 from scoring import compute_score
 
 
 def run_static_checks(files: dict[str, str]) -> tuple[list[dict], list[str]]:
-    """Run the secret rules on all code, the pre-scan and Bandit on Python, and pip-audit on requirements files."""
+    """Run the secret rules on all code, the pre-scan and Bandit on Python, flawfinder and cppcheck on C++, and pip-audit on requirements."""
     findings, warnings = [], []
     with tempfile.TemporaryDirectory() as tmp:
-        python_written = False
+        python_written = cpp_written = False
         for name, text in files.items():
             if is_unsafe_path(name):  # Checked again here, right before writing to disk.
                 warnings.append(f"{name} was skipped: unsafe file path.")
@@ -39,11 +39,19 @@ def run_static_checks(files: dict[str, str]) -> tuple[list[dict], list[str]]:
                 findings += found
                 warnings += warned
                 python_written = True
+            elif language_of(name) == "C++":
+                cpp_written = True
         if python_written:
             # Bandit reads files from disk, so it scans the temporary copy of every Python file at once.
             found, warned = run_bandit(tmp)
             findings += found
             warnings += warned
+        if cpp_written:
+            # Each C++ tool scans the whole temporary folder once.
+            for scanner in (run_flawfinder, run_cppcheck):
+                found, warned = scanner(tmp)
+                findings += found
+                warnings += warned
     return [add_catalog_details(f) for f in findings], warnings
 
 

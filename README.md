@@ -2,7 +2,7 @@
 
 A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a local model through Ollama, to find security problems in code you own.
 
-**Status: Phase 7 done.** Paste code or upload files (or a `.zip` of a small project), click **Scan**, and get a scored security report. Then generate a security test plan and download it as a pytest file.
+**Status: Phase 8 done.** Paste code or upload files (or a `.zip` of a small project), click **Scan**, and get a scored security report. Then generate a security test plan and download it as a pytest file.
 
 ### How a scan works
 
@@ -14,6 +14,8 @@ A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a 
    | Pre-scan (`prescan.py`) | `eval`/`exec`, `shell=True`, `os.system`/`os.popen`, `pickle.load(s)`, unsafe `yaml.load`, `app.run(debug=True)`, MD5/SHA-1 on passwords, and hard-coded secrets (any language) |
    | [Bandit](https://bandit.readthedocs.io) | Known Python security problems, such as SQL built from strings |
    | [pip-audit](https://pypi.org/project/pip-audit/) | Packages in `requirements.txt` with known vulnerabilities (needs internet) |
+   | [flawfinder](https://dwheeler.com/flawfinder/) | Risky C/C++ functions such as `strcpy`, `sprintf` and `system()` |
+   | [cppcheck](https://cppcheck.sourceforge.io/) | C++ bugs such as use-after-free, out-of-bounds array access and null pointers (separate install, see below) |
 
 3. **AI review.** The AI looks for anything else in the catalog, in batches that fit its token budget.
 4. **Validation.** Code drops any AI finding whose quoted line doesn't match the real line, whose file wasn't scanned, or whose type isn't in the catalog. The page says how many were removed.
@@ -24,7 +26,7 @@ If any step fails, the report still shows what the other steps found, with a war
 
 ### Limits
 
-Up to 50 files, 3,000 lines in total, and 200 KB per file. Supported files: `.py`, `.cpp`, `.h`, `.hpp`, `requirements.txt`, and `.zip`. C++ files get the secret check and the AI review for now. C++ scanners come in Phase 8.
+Up to 50 files, 3,000 lines in total, and 200 KB per file. Supported files: `.py`, `.cpp`, `.h`, `.hpp`, `requirements.txt`, and `.zip`. C++ files get the secret check, flawfinder, cppcheck and the AI review. A C++ scanner result that fits no catalog type is reported as `OTH01 Other C++ risk`, so nothing is lost.
 
 ## What's here so far
 
@@ -34,22 +36,23 @@ Up to 50 files, 3,000 lines in total, and 200 KB per file. Supported files: `.py
 | `inputs.py` | Checks and loads input: file types, UTF-8, size limits, zip reading with zip-slip protection, and the "is this code?" check |
 | `scan.py` | Runs a whole scan: non-AI checks, the AI review, validation, merging and the score |
 | `prescan.py` | Fast checks without AI: `ast` rules for risky Python calls, and regex rules for hard-coded secrets |
-| `scanners.py` | `run_bandit(folder)` and `run_pip_audit(requirements_path)`: run each tool safely, read its JSON, and convert the results to catalog findings |
+| `scanners.py` | `run_bandit`, `run_pip_audit`, `run_flawfinder` and `run_cppcheck`: run each tool safely, read its JSON, CSV or XML output, and convert the results to catalog findings |
 | `analyzer.py` | AI review in token-sized batches, with one retry if the JSON can't be read. Also `validate_findings()` and `merge_findings()` |
 | `scoring.py` | The security score, grade and breakdown |
 | `test_plan.py` | Asks the AI for security test cases and builds a pytest file from a fixed template |
-| `catalog.py` | The 14 issue types that may be reported (ID, name, CWE, severity, description) |
+| `catalog.py` | The 15 issue types that may be reported (ID, name, CWE, severity, description with Python and C++ examples) |
 | `prompts.py` | `ANALYSIS_SYSTEM_PROMPT` and `TEST_PLAN_SYSTEM_PROMPT`, written in the ICCO format (Instruction, Context, Constraints, Output) |
 | `ai_client.py` | `call_model(...)`, the only file that talks to an AI. Gemini with a 60-second timeout and one retry with backoff, falling back to the local Ollama model, with a friendly `AIError` for every failure |
 | `config.py` | Loads `.env`, picks the AI provider, and stops with a clear message if a needed setting is missing |
 | `.streamlit/config.toml` | Hides Python stack traces from the page |
-| `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest, requests, bandit, pip-audit |
+| `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest, requests, bandit, pip-audit, flawfinder |
 | `.env.example` | Template for your settings: `AI_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `OLLAMA_MODEL`, `OLLAMA_URL` |
 | `.gitignore` | Keeps `.env`, `.venv/`, `__pycache__/`, `sandbox_runs/` and `.ruff_cache/` out of git |
 | `Jenkinsfile`, `Dockerfile.jenkins`, `docker-compose.yml` | The CI pipeline: install, lint with ruff, run the tests |
 | `samples/vulnerable_login.py` | A deliberately insecure single file to scan |
 | `samples/sample_project/` | A deliberately insecure 5-file project to zip and upload |
-| `tests/` | 83 unit tests. `fake_ai_client.py` stands in for the AI, so the tests need no key or internet |
+| `samples/buffer.cpp`, `samples/buffer.hpp` | Deliberately insecure C++: buffer overflow, use-after-free, signed overflow and command injection |
+| `tests/` | 88 unit tests. `fake_ai_client.py` stands in for the AI, so the tests need no key or internet |
 
 ## Setup (Windows, PowerShell)
 
@@ -141,6 +144,16 @@ On the app page, each scan shows **"Answered by: …"**, so you can see whether 
 | "The local model didn't answer within 180 seconds" | The model is too big for your computer. Pick a smaller one from the table |
 
 Local models are free and private, but even the 7B model finds fewer issues than Gemini.
+
+## Installing cppcheck (for C++ scans)
+
+flawfinder comes with `pip install -r requirements.txt`. cppcheck is a separate program:
+
+```powershell
+winget install --id Cppcheck.Cppcheck --exact
+```
+
+You can also download the installer from [cppcheck.sourceforge.io](https://cppcheck.sourceforge.io/). The installer puts it in `C:\Program Files\Cppcheck`, and the app looks there automatically, so you don't need to change your PATH. Restart the app afterwards. Without cppcheck, C++ scans still run, and a warning says cppcheck was skipped.
 
 ## Check the setup
 

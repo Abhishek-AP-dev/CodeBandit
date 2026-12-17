@@ -1,10 +1,14 @@
-"""Runs the external scanners Bandit and pip-audit and turns their JSON output into findings."""
+"""Runs the external scanners (Bandit, pip-audit, flawfinder, cppcheck) and turns their output into findings."""
 
+import csv
+import io
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from prescan import make_finding
@@ -24,11 +28,28 @@ BANDIT_TO_CATALOG = {
     "B311": "SEC10",                                    # random for security
 }
 
+# flawfinder and cppcheck report CWE numbers; these map them to our catalog.
+CWE_TO_CATALOG = {
+    120: "MEM01", 119: "MEM01", 121: "MEM01", 122: "MEM01", 125: "MEM01", 126: "MEM01",
+    131: "MEM01", 785: "MEM01", 787: "MEM01", 788: "MEM01",          # buffer overflows
+    416: "MEM02", 415: "MEM02", 672: "MEM02", 825: "MEM02",           # use-after-free, double free
+    758: "MEM03", 190: "MEM03", 476: "MEM03", 457: "MEM03", 369: "MEM03", 908: "MEM03",  # undefined behaviour
+    78: "SEC03", 22: "SEC06", 20: "SEC07", 327: "SEC08", 330: "SEC10", 338: "SEC10", 798: "SEC01",
+}
+OTHER_CPP = "OTH01"  # Anything unmapped goes here, so no scanner result is lost.
+# flawfinder rule FF1013 flags every fixed-size array declaration (char buf[8];). It fires on almost
+# all C++ code, so it is skipped; the real overflow (strcpy into it) is still reported on its own line.
+FLAWFINDER_SKIP = {"char"}
+# cppcheck messages that are about the scan itself, not about your code.
+CPPCHECK_SKIP = {"missingInclude", "missingIncludeSystem", "checkersReport", "toomanyconfigs",
+                 "normalCheckLevelMaxBranches", "unmatchedSuppression"}
+CPP_EXTENSIONS = {".cpp", ".h", ".hpp"}
+
 PINNED = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._\-]*)(\[[^\]]*\])?\s*==\s*([^\s;#]+)")
 
 
-def _run_tool(args: list[str], tool: str) -> tuple[str | None, str | None]:
-    """Run a scanner as a subprocess and return (stdout, None), or (None, warning) if it can't run."""
+def _run_tool(args: list[str], tool: str, use_stderr: bool = False) -> tuple[str | None, str | None]:
+    """Run a scanner as a subprocess and return (its output, None), or (None, warning) if it can't run."""
     try:
         # A list of arguments and no shell=True, so file names can never be run as commands.
         # check=False: exit code 1 means "found problems", which is handled below, not an error.
@@ -37,11 +58,12 @@ def _run_tool(args: list[str], tool: str) -> tuple[str | None, str | None]:
         return None, f"{tool} was skipped: it isn't installed (pip install -r requirements.txt)."
     except subprocess.TimeoutExpired:
         return None, f"{tool} was skipped: it took longer than {TIMEOUT_SECONDS} seconds."
-    # Both tools exit with code 1 when they find problems, so only higher codes are failures.
-    if result.returncode not in (0, 1) or not result.stdout.strip():
+    output = result.stderr if use_stderr else result.stdout  # cppcheck writes its XML to stderr.
+    # Bandit and pip-audit exit with code 1 when they find problems, so only higher codes are failures.
+    if result.returncode not in (0, 1) or not output.strip():
         reason = (result.stderr.strip().splitlines() or ["no output"])[-1]
         return None, f"{tool} was skipped: {reason}"
-    return result.stdout, None
+    return output, None
 
 
 def _relative_name(path: Path, folder: str) -> str:
@@ -135,3 +157,69 @@ def run_pip_audit(requirements_path: str, display_name: str = "") -> tuple[list[
             safer_code=f"{dep['name']}>={fixes[-1]}" if fixes else "Upgrade to the latest version.",
             source="pip-audit"))
     return findings, warnings
+
+
+def map_cwe(cwe_text: str) -> str:
+    """Turn a CWE list such as "CWE-119!/CWE-120" into a catalog ID, or "OTH01" if none of them fit."""
+    for number in re.findall(r"\d+", cwe_text or ""):
+        if int(number) in CWE_TO_CATALOG:
+            return CWE_TO_CATALOG[int(number)]
+    return OTHER_CPP
+
+
+def run_flawfinder(folder: str) -> tuple[list[dict], list[str]]:
+    """Run flawfinder on the C++ files in a folder and return (catalog findings, warnings)."""
+    stdout, warning = _run_tool(
+        [sys.executable, "-m", "flawfinder", "--csv", "--minlevel=2", "--quiet", "--dataonly", folder],
+        "flawfinder")
+    if warning:
+        return [], [warning]
+    findings = []
+    for row in csv.DictReader(io.StringIO(stdout)):
+        if row.get("Name") in FLAWFINDER_SKIP:
+            continue
+        path = Path(row["File"])
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        findings.append(make_finding(
+            map_cwe(row.get("CWEs", "")), _relative_name(path, folder), int(row["Line"]), lines,
+            explanation=f"{row['Name']}(): {row['Warning']} (flawfinder level {row['Level']})",
+            safer_code=row.get("Suggestion", ""), source="flawfinder"))
+    return findings, []
+
+
+def find_cppcheck() -> str | None:
+    """Return the path to cppcheck, looking on PATH and in the usual Windows install folder."""
+    found = shutil.which("cppcheck")
+    if found:
+        return found
+    windows_default = Path("C:/Program Files/Cppcheck/cppcheck.exe")
+    return str(windows_default) if windows_default.exists() else None
+
+
+def run_cppcheck(folder: str) -> tuple[list[dict], list[str]]:
+    """Run cppcheck on the C++ files in a folder and return (catalog findings, warnings)."""
+    cppcheck = find_cppcheck()
+    if not cppcheck:
+        return [], ["cppcheck was skipped: it isn't installed (see the README for how to install it)."]
+    xml_text, warning = _run_tool(
+        [cppcheck, "--enable=warning,portability", "--xml", "--xml-version=2", "--quiet", folder],
+        "cppcheck", use_stderr=True)
+    if warning:
+        return [], [warning]
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return [], ["cppcheck was skipped: its output couldn't be read."]
+
+    findings = []
+    for error in root.iter("error"):
+        location = error.find("location")  # The first location is where the problem is.
+        if error.get("id") in CPPCHECK_SKIP or error.get("severity") == "information" or location is None:
+            continue
+        path = Path(location.get("file"))
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        findings.append(make_finding(
+            map_cwe(error.get("cwe", "")), _relative_name(path, folder), int(location.get("line", 0)), lines,
+            explanation=f"{error.get('msg')} (cppcheck {error.get('id')}, CWE-{error.get('cwe', '?')})",
+            safer_code="", source="cppcheck"))
+    return findings, []
