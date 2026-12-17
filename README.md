@@ -2,7 +2,7 @@
 
 A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a local model through Ollama, to find security problems in code you own.
 
-**Status: Phase 9 done.** Paste code or upload files (or a `.zip` of a small project), click **Scan**, and get a scored security report. Optionally run the code in a locked-down Docker sandbox to prove bugs with sanitizers and pytest. Then generate a security test plan and download it as a pytest file.
+**Status: Phase 10 done.** Paste code or upload files (or a `.zip` of a small project), click **Scan**, and get a scored security report. Optionally run the code in a locked-down Docker sandbox to prove bugs with sanitizers and pytest. Then generate a security test plan and download it as a pytest file, and ask follow-up questions about the report in a chat.
 
 ### How a scan works
 
@@ -43,9 +43,10 @@ Up to 50 files, 3,000 lines in total, and 200 KB per file. Supported files: `.py
 | `scanners.py` | `run_bandit`, `run_pip_audit`, `run_flawfinder` and `run_cppcheck`: run each tool safely, read its JSON, CSV or XML output, and convert the results to catalog findings |
 | `analyzer.py` | AI review in token-sized batches, with one retry if the JSON can't be read. Also `validate_findings()` and `merge_findings()` |
 | `scoring.py` | The security score, grade and breakdown |
+| `chat.py` | The follow-up chat: sends the numbered findings as compact JSON, the code of the files the question is about, and the last 6 messages |
 | `test_plan.py` | Asks the AI for security test cases and builds a pytest file from a fixed template |
 | `catalog.py` | The 15 issue types that may be reported (ID, name, CWE, severity, description with Python and C++ examples) |
-| `prompts.py` | `ANALYSIS_SYSTEM_PROMPT`, `TEST_PLAN_SYSTEM_PROMPT`, `HARNESS_SYSTEM_PROMPT` and `SANITIZER_SYSTEM_PROMPT`, written in the ICCO format (Instruction, Context, Constraints, Output) |
+| `prompts.py` | `ANALYSIS_SYSTEM_PROMPT`, `TEST_PLAN_SYSTEM_PROMPT`, `HARNESS_SYSTEM_PROMPT`, `SANITIZER_SYSTEM_PROMPT` and `CHAT_SYSTEM_PROMPT`, written in the ICCO format (Instruction, Context, Constraints, Output) |
 | `ai_client.py` | `call_model(...)`, the only file that talks to an AI. Gemini with a 60-second timeout and one retry with backoff, falling back to the local Ollama model, with a friendly `AIError` for every failure |
 | `config.py` | Loads `.env`, picks the AI provider, and stops with a clear message if a needed setting is missing |
 | `.streamlit/config.toml` | Hides Python stack traces from the page |
@@ -57,7 +58,7 @@ Up to 50 files, 3,000 lines in total, and 200 KB per file. Supported files: `.py
 | `samples/sample_project/` | A deliberately insecure 5-file project to zip and upload |
 | `samples/buffer.cpp`, `samples/buffer.hpp` | Deliberately insecure C++: buffer overflow, use-after-free, signed overflow and command injection |
 | `samples/test_network.py` | A pytest file that tries to reach the internet, to prove the sandbox has no network |
-| `tests/` | 101 unit tests. `fake_ai_client.py` stands in for the AI, so the tests need no key or internet |
+| `tests/` | 105 unit tests. `fake_ai_client.py` stands in for the AI, so the tests need no key or internet |
 
 ## Setup (Windows, PowerShell)
 
@@ -184,6 +185,14 @@ Click **Scan**. The report shows the score and grade, how they were worked out, 
 Then click **Generate test plan** for security test cases, and **Download test file** for `test_security.py`.
 - The AI only fills in names, inputs and expected behaviour, which go into a fixed template as plain strings, so it can never add code to the file.
 - Each test starts with `pytest.skip(...)` and a TODO. Import your function, call it with `test_input`, assert the safe behaviour, then delete the skip line.
+
+### Ask about the report (chat)
+
+Under the report, type a question such as "Explain finding 2 and show the fix" or "Why is that better?".
+- **What the AI gets:** the findings as compact JSON, numbered like the table; the line-numbered code of the files the question names, or the file of a finding it mentions by number (a small project is sent whole); and the last 6 messages, so follow-ups like "why?" work.
+- **Only about this code:** anything else, like "What's the weather?", gets "I can only help with the code you scanned and secure coding."
+- **Temperature 0.4:** a little higher than the scan's 0.1, so answers read naturally. The scan stays at 0.1, so its results repeat.
+- A new scan starts a new conversation.
 
 ### Dynamic tests (Docker sandbox)
 

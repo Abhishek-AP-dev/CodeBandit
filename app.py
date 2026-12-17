@@ -3,6 +3,7 @@
 import streamlit as st
 
 from ai_client import AIError, last_call_info
+from chat import ask_about_report
 from inputs import InputError, file_summary, load_inputs
 from scan import run_scan
 from scoring import explain_score
@@ -138,6 +139,31 @@ def show_test_plan(report: dict) -> None:
         st.warning("The generated test file wasn't valid Python, so it isn't offered for download.")
 
 
+def show_chat(report: dict) -> None:
+    """Draw the follow-up chat: earlier turns from session_state, then answer a new question."""
+    st.subheader("Ask about this report")
+    st.caption('For example: "Explain finding 2 and show the fix". Only the last 6 messages are sent to the AI.')
+    history = st.session_state.setdefault("chat", [])
+    for turn in history:
+        with st.chat_message(turn["role"]):
+            st.markdown(turn["content"])
+
+    question = st.chat_input("Ask about a finding, the code or secure coding")
+    if not question:
+        return
+    with st.chat_message("user"):
+        st.markdown(question)
+    with st.chat_message("assistant"):
+        try:
+            with st.spinner("Thinking..."):
+                answer = ask_about_report(question, history, report["files"], report["findings"])
+        except AIError as err:
+            answer = f"Sorry, I couldn't answer that: {err}"
+        st.markdown(answer)
+    # Saved after answering, so the history sent with this question didn't include it twice.
+    history += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+
+
 def main() -> None:
     """Draw the page, run a scan when asked, and show the saved report."""
     st.set_page_config(page_title="Code Bandit AI", page_icon="🛡️", layout="wide")
@@ -159,10 +185,12 @@ def main() -> None:
         # Saved in session_state so the report survives the next click (Streamlit reruns the script).
         st.session_state["report"] = report
         st.session_state.pop("test_plan", None)
+        st.session_state.pop("chat", None)  # A new report starts a new conversation.
 
     if "report" in st.session_state:
         show_report(st.session_state["report"])
         show_test_plan(st.session_state["report"])
+        show_chat(st.session_state["report"])
 
 
 try:

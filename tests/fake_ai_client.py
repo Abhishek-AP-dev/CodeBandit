@@ -42,6 +42,8 @@ def call_model(system_prompt: str, user_text: str, temperature: float = 0.2, jso
     """Record the call and return the fixed reply that fits the prompt (findings, test plan, driver or sanitizer)."""
     calls.append({"system_prompt": system_prompt, "user_text": user_text, "temperature": temperature})
     last_call_info.update(model="fake-model (test)", fell_back=False, reason="")
+    if "Answer questions about the scanned code" in system_prompt:
+        return "Finding 1 is a path traversal in app.py line 3."
     if "Write a C++17 main()" in system_prompt:
         return DRIVER_REPLY
     if "UndefinedBehaviorSanitizer report" in system_prompt:

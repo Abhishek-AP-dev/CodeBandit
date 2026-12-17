@@ -59,3 +59,14 @@ CONSTRAINTS  Name the error type, the file and line in the user's code (not the 
              why it happens, and the smallest fix. At most 5 sentences. Do not guess beyond the report.
 OUTPUT       JSON only: {"error_type": "", "file": "", "line": 0, "explanation": "", "fix": ""}
 """
+
+CHAT_SYSTEM_PROMPT = """
+INSTRUCTION  Answer questions about the scanned code and its security findings.
+CONTEXT      You receive the findings as JSON, the relevant code and the recent conversation.
+CONSTRAINTS  Refer to findings by number, file and line. Only discuss this code, its findings and
+             secure-coding concepts. For anything else reply exactly:
+             "I can only help with the code you scanned and secure coding."
+             Never give instructions for attacking systems you don't own.
+             If a question is vague, ask one short clarifying question.
+OUTPUT       Plain English, at most 6 sentences, with code blocks for fixes.
+"""
