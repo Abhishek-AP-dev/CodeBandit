@@ -19,12 +19,33 @@ TEST_PLAN_REPLY = {"tests": [
      "expected_safe_behaviour": "x", "how_to_check": "x"},
 ]}
 
+# A tiny C++ test driver and a sanitizer explanation, for the Phase 9 dynamic tests.
+DRIVER_REPLY = """```cpp
+#include "buffer.hpp"
+#include <cstdlib>
+int main(int argc, char** argv) {
+    switch (std::atoi(argv[1])) {
+        case 1: greet("a name that is far too long"); break;
+        case 2: read_after_delete(3); break;
+    }
+    return 0;
+}
+```"""
+SANITIZER_REPLY = {"error_type": "stack-buffer-overflow", "file": "buffer.cpp", "line": 10,
+                   "explanation": "strcpy writes past the end of an 8-byte buffer.",
+                   "fix": "Use std::string instead of a fixed char array."}
+
 calls: list[dict] = []
 
 
 def call_model(system_prompt: str, user_text: str, temperature: float = 0.2, json_mode: bool = False) -> str:
-    """Record the call and return the fixed findings JSON, or the fixed test plan JSON for test-plan prompts."""
+    """Record the call and return the fixed reply that fits the prompt (findings, test plan, driver or sanitizer)."""
     calls.append({"system_prompt": system_prompt, "user_text": user_text, "temperature": temperature})
     last_call_info.update(model="fake-model (test)", fell_back=False, reason="")
-    reply = TEST_PLAN_REPLY if "security test cases" in system_prompt else FINDINGS_REPLY
+    if "Write a C++17 main()" in system_prompt:
+        return DRIVER_REPLY
+    if "UndefinedBehaviorSanitizer report" in system_prompt:
+        reply = SANITIZER_REPLY
+    else:
+        reply = TEST_PLAN_REPLY if "security test cases" in system_prompt else FINDINGS_REPLY
     return json.dumps(reply)

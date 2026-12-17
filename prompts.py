@@ -38,3 +38,24 @@ CONSTRAINTS  1-3 tests per finding. Use only functions that exist in the code. I
 OUTPUT       JSON only: {"tests": [{"finding_id": 0, "name": "", "what_to_test": "",
              "test_input": "", "expected_safe_behaviour": "", "how_to_check": ""}]}
 """
+
+# From the plan, plus one added CONSTRAINTS line: each test goes in its own numbered case, because
+# the sanitizers stop at the first error, and separate runs let one crash not hide the others.
+HARNESS_SYSTEM_PROMPT = """
+INSTRUCTION  Write a C++17 main() that calls the given functions with edge-case inputs so that
+             AddressSanitizer and UndefinedBehaviorSanitizer can detect memory errors.
+CONTEXT      It is compiled with -fsanitize=address,undefined and run in a sandbox with no network.
+CONSTRAINTS  Include only standard headers and the user's header. Use empty, very long and
+             boundary-sized inputs. No file, network or system calls. Under 80 lines.
+             Use int main(int argc, char** argv) with a switch on std::atoi(argv[1]): put each test
+             in its own case, numbered 1, 2, 3 and so on, and return 0 for any other number.
+OUTPUT       Only the C++ source code, with no explanation and no markdown fences.
+"""
+
+SANITIZER_SYSTEM_PROMPT = """
+INSTRUCTION  Explain this AddressSanitizer or UndefinedBehaviorSanitizer report to a beginner.
+CONTEXT      The report came from running the user's own C++ code with a generated test driver.
+CONSTRAINTS  Name the error type, the file and line in the user's code (not the test driver),
+             why it happens, and the smallest fix. At most 5 sentences. Do not guess beyond the report.
+OUTPUT       JSON only: {"error_type": "", "file": "", "line": 0, "explanation": "", "fix": ""}
+"""

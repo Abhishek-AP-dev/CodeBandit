@@ -7,8 +7,10 @@ from analyzer import (
     add_catalog_details,
     analyze_files,
     merge_findings,
+    sort_by_severity,
     validate_findings,
 )
+from dynamic import run_dynamic_tests
 from inputs import is_requirements, is_unsafe_path, language_of
 from prescan import prescan_python, scan_secrets, syntax_error_line
 from scanners import run_bandit, run_cppcheck, run_flawfinder, run_pip_audit
@@ -55,8 +57,23 @@ def run_static_checks(files: dict[str, str]) -> tuple[list[dict], list[str]]:
     return [add_catalog_details(f) for f in findings], warnings
 
 
-def run_scan(files: dict[str, str]) -> dict:
-    """Scan the files with every check and return the merged findings, score, warnings and removed-AI-finding count."""
+def add_dynamic_findings(findings: list[dict], dynamic_findings: list[dict]) -> list[dict]:
+    """Add sandbox findings: one that matches an existing finding confirms it, a new one is added."""
+    by_key = {(f["file"], f["line"], f["type"]): f for f in findings}
+    for found in map(add_catalog_details, dynamic_findings):  # Severity comes from the catalog, as always.
+        kept = by_key.get((found["file"], found["line"], found["type"]))
+        if kept is None:
+            findings.append(dict(found, sources=[found["source"]]))
+            continue
+        kept["source"] += " + " + found["source"]
+        kept["explanation"] = f"{kept['explanation']} Confirmed by running it: {found['explanation']}"
+        if found.get("safer_code") and not kept.get("safer_code"):
+            kept["safer_code"] = found["safer_code"]
+    return sort_by_severity(findings)
+
+
+def run_scan(files: dict[str, str], dynamic: bool = False) -> dict:
+    """Scan the files with every check (and the sandbox tests if asked) and return findings, score and warnings."""
     warnings = []
     try:
         static_findings, static_warnings = run_static_checks(files)
@@ -88,6 +105,19 @@ def run_scan(files: dict[str, str]) -> dict:
 
     checked_ai, removed = validate_findings(ai_findings, ai_files)
     findings = merge_findings(static_findings, checked_ai)
+
+    # Dynamic tests actually run code, so they only happen when the user ticks the box.
+    dynamic_result = {"results": [], "driver": "", "ran": False}
+    if dynamic:
+        try:
+            result = run_dynamic_tests(files)
+            findings = add_dynamic_findings(findings, result["findings"])
+            warnings += result["warnings"]
+            dynamic_result = {"results": result["results"], "driver": result["driver"], "ran": True}
+        except Exception as err:  # noqa: BLE001  A sandbox failure must never hide the static results.
+            warnings.append(f"Dynamic tests skipped: {err}")
+
     return {"findings": findings, "score": compute_score(findings), "warnings": warnings,
+            "dynamic": dynamic_result,
             "removed_ai_findings": removed, "ai_ran": bool(ai_files) and not any(
                 w.startswith(("The AI service", "AI review skipped")) for w in warnings)}

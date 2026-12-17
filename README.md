@@ -2,7 +2,7 @@
 
 A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a local model through Ollama, to find security problems in code you own.
 
-**Status: Phase 8 done.** Paste code or upload files (or a `.zip` of a small project), click **Scan**, and get a scored security report. Then generate a security test plan and download it as a pytest file.
+**Status: Phase 9 done.** Paste code or upload files (or a `.zip` of a small project), click **Scan**, and get a scored security report. Optionally run the code in a locked-down Docker sandbox to prove bugs with sanitizers and pytest. Then generate a security test plan and download it as a pytest file.
 
 ### How a scan works
 
@@ -20,7 +20,8 @@ A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a 
 3. **AI review.** The AI looks for anything else in the catalog, in batches that fit its token budget.
 4. **Validation.** Code drops any AI finding whose quoted line doesn't match the real line, whose file wasn't scanned, or whose type isn't in the catalog. The page says how many were removed.
 5. **Merging.** The same file, line and issue type from several checks becomes one finding, with all the sources listed in "Found by".
-6. **Score.** `100 - 15 per High - 7 per Medium - 2 per Low` (never below 0). Grade A 90+, B 75+, C 60+, D 40+, else F. Code computes this, never the AI, and the page shows the calculation.
+6. **Dynamic tests (optional, off by default).** Tick **Run dynamic tests** to run the code in the Docker sandbox (see below). A bug the sandbox proves is added to the matching finding as "Confirmed by running it", or added as a new finding.
+7. **Score.** `100 - 15 per High - 7 per Medium - 2 per Low` (never below 0). Grade A 90+, B 75+, C 60+, D 40+, else F. Code computes this, never the AI, and the page shows the calculation.
 
 If any step fails, the report still shows what the other steps found, with a warning saying what was skipped and why.
 
@@ -34,14 +35,17 @@ Up to 50 files, 3,000 lines in total, and 200 KB per file. Supported files: `.py
 |---|---|
 | `app.py` | The Streamlit page: paste or upload tabs, Scan button, score and grade, warnings, file list, findings table, and the test plan with a download button |
 | `inputs.py` | Checks and loads input: file types, UTF-8, size limits, zip reading with zip-slip protection, and the "is this code?" check |
-| `scan.py` | Runs a whole scan: non-AI checks, the AI review, validation, merging and the score |
+| `scan.py` | Runs a whole scan: non-AI checks, the AI review, validation, merging, the optional dynamic tests and the score |
+| `sandbox.py` | `run_in_sandbox(folder, command)`: runs one command in the locked-down Docker container with a 30-second limit |
+| `dynamic.py` | The dynamic tests: the AI writes a C++ test driver, which is compiled with AddressSanitizer and UBSan and run case by case; `test_*.py` files are run with pytest. Reports become findings |
+| `sandbox/Dockerfile` | The sandbox image: the official gcc image plus python3 and pytest, with an ordinary user (1000) |
 | `prescan.py` | Fast checks without AI: `ast` rules for risky Python calls, and regex rules for hard-coded secrets |
 | `scanners.py` | `run_bandit`, `run_pip_audit`, `run_flawfinder` and `run_cppcheck`: run each tool safely, read its JSON, CSV or XML output, and convert the results to catalog findings |
 | `analyzer.py` | AI review in token-sized batches, with one retry if the JSON can't be read. Also `validate_findings()` and `merge_findings()` |
 | `scoring.py` | The security score, grade and breakdown |
 | `test_plan.py` | Asks the AI for security test cases and builds a pytest file from a fixed template |
 | `catalog.py` | The 15 issue types that may be reported (ID, name, CWE, severity, description with Python and C++ examples) |
-| `prompts.py` | `ANALYSIS_SYSTEM_PROMPT` and `TEST_PLAN_SYSTEM_PROMPT`, written in the ICCO format (Instruction, Context, Constraints, Output) |
+| `prompts.py` | `ANALYSIS_SYSTEM_PROMPT`, `TEST_PLAN_SYSTEM_PROMPT`, `HARNESS_SYSTEM_PROMPT` and `SANITIZER_SYSTEM_PROMPT`, written in the ICCO format (Instruction, Context, Constraints, Output) |
 | `ai_client.py` | `call_model(...)`, the only file that talks to an AI. Gemini with a 60-second timeout and one retry with backoff, falling back to the local Ollama model, with a friendly `AIError` for every failure |
 | `config.py` | Loads `.env`, picks the AI provider, and stops with a clear message if a needed setting is missing |
 | `.streamlit/config.toml` | Hides Python stack traces from the page |
@@ -52,7 +56,8 @@ Up to 50 files, 3,000 lines in total, and 200 KB per file. Supported files: `.py
 | `samples/vulnerable_login.py` | A deliberately insecure single file to scan |
 | `samples/sample_project/` | A deliberately insecure 5-file project to zip and upload |
 | `samples/buffer.cpp`, `samples/buffer.hpp` | Deliberately insecure C++: buffer overflow, use-after-free, signed overflow and command injection |
-| `tests/` | 88 unit tests. `fake_ai_client.py` stands in for the AI, so the tests need no key or internet |
+| `samples/test_network.py` | A pytest file that tries to reach the internet, to prove the sandbox has no network |
+| `tests/` | 101 unit tests. `fake_ai_client.py` stands in for the AI, so the tests need no key or internet |
 
 ## Setup (Windows, PowerShell)
 
@@ -179,6 +184,44 @@ Click **Scan**. The report shows the score and grade, how they were worked out, 
 Then click **Generate test plan** for security test cases, and **Download test file** for `test_security.py`.
 - The AI only fills in names, inputs and expected behaviour, which go into a fixed template as plain strings, so it can never add code to the file.
 - Each test starts with `pytest.skip(...)` and a TODO. Import your function, call it with `test_input`, assert the safe behaviour, then delete the skip line.
+
+### Dynamic tests (Docker sandbox)
+
+Tick **Run dynamic tests** before clicking **Scan**. This actually runs code, so it's off by default and only ever happens inside the sandbox.
+
+- **C++:** the AI writes a test driver `main()` that calls your functions with empty, very long and boundary inputs, one numbered case each. It's syntax-checked first, then compiled with `-fsanitize=address,undefined` and each case is run as its own process. That matters because the sanitizers stop at the first error, so separate runs let one crash not hide the others. If your code already has a `main()`, it's run as it is.
+- **Python:** upload your `test_*.py` files (for example the filled-in `test_security.py`) together with your code. A failing test from the test-plan template becomes a finding at its finding's line.
+- The results table shows every case or test, and the AI-written C++ driver is shown in an expander.
+
+To try it: upload `samples/buffer.cpp`, `samples/buffer.hpp` and `samples/test_network.py`. You should see AddressSanitizer's `stack-buffer-overflow` at `buffer.cpp` line 10, `heap-use-after-free` at line 17, UBSan's signed overflow at line 21, and the network test failing with "Temporary failure in name resolution".
+
+**First-time setup:** Docker Desktop must be running, and the sandbox image must be built once (it downloads the gcc image, about 2 GB):
+
+```powershell
+docker build -t codebandit-sandbox sandbox
+```
+
+**The sandbox rules** (`SANDBOX_FLAGS` in `sandbox.py`). Every run uses `docker run` with:
+
+| Flag | What it does |
+|---|---|
+| `--rm` | Deletes the container when it stops |
+| `--network none` | No internet and no local network |
+| `--read-only` | The container's own files can't be changed |
+| `--tmpfs /work:exec,mode=1777,size=64m` | The only writable folder, 64 MB in memory, gone afterwards. `exec` lets the compiled test run there; `mode=1777` lets the non-root user write to it |
+| `--cap-drop ALL` | No special Linux powers |
+| `--security-opt no-new-privileges` | Nothing inside can gain more rights |
+| `--pids-limit 64`, `--memory 512m`, `--cpus 1` | Limits on processes, memory and CPU |
+| `--user 1000:1000` | Runs as an ordinary user, never root |
+| `-v <folder>:/src:ro` | Your code, mounted read-only |
+
+Each run has a 30-second limit; after that the container is killed and the page says "Test run timed out after 30 seconds."
+
+**Limitations:**
+- Docker isolation is strong but not perfect, so only run code you own and trust.
+- Sanitizers only catch bugs on code paths the generated driver actually runs.
+- Leak detection is off (`ASAN_OPTIONS=detect_leaks=0`), because LeakSanitizer often fails inside containers.
+- The sandbox has no network, so Python tests can only use the standard library and pytest, not packages like Flask.
 
 If Gemini is busy (error 503) or you've hit the free-tier limit (error 429), the app retries once, then switches to the local model in `auto` mode, or shows a clear message. The page always says which model answered.
 

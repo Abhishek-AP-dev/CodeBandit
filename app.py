@@ -47,6 +47,10 @@ def read_inputs() -> tuple[dict[str, str], list[str]] | None:
             type=UPLOAD_TYPES, accept_multiple_files=True)
         st.caption("Limits: 50 files, 3,000 lines in total, 200 KB per file.")
 
+    st.checkbox("Run dynamic tests", value=False, key="run_dynamic",
+                help="Compiles and runs your C++ with AddressSanitizer and UBSan, and runs your "
+                     "test_*.py files with pytest, inside a locked-down Docker sandbox (no network, "
+                     "no root, 30-second limit). Needs Docker. Only use it on code you own.")
     if not st.button("Scan", type="primary"):
         return None
     uploads = [(f.name, f.getvalue()) for f in uploaded or []]
@@ -86,6 +90,20 @@ def show_report(report: dict) -> None:
     if report["removed_ai_findings"]:
         st.caption(f"{report['removed_ai_findings']} unverified AI findings were removed "
                    "(wrong line, unknown file or a type outside the catalog).")
+    show_dynamic_results(report["dynamic"])
+
+
+def show_dynamic_results(dynamic: dict) -> None:
+    """Show what happened in the sandbox: each test run's result and the generated C++ test driver."""
+    if not dynamic["ran"] or not (dynamic["results"] or dynamic["driver"]):
+        return
+    st.subheader("Dynamic test results (Docker sandbox)")
+    if dynamic["results"]:
+        st.dataframe([{"Test": r["test"], "Result": r["result"], "Details": r["message"]}
+                      for r in dynamic["results"]], hide_index=True, use_container_width=True)
+    if dynamic["driver"]:
+        with st.expander("C++ test driver written by the AI"):
+            st.code(dynamic["driver"], language="cpp")
 
 
 def show_test_plan(report: dict) -> None:
@@ -124,13 +142,16 @@ def main() -> None:
     """Draw the page, run a scan when asked, and show the saved report."""
     st.set_page_config(page_title="Code Bandit AI", page_icon="🛡️", layout="wide")
     st.title("Code Bandit AI")
-    st.caption("Checks code you own for security problems. Static checks only read your code; nothing is run.")
+    st.caption("Checks code you own for security problems. Static checks only read your code; nothing is run unless you tick 'Run dynamic tests'.")
 
     loaded = read_inputs()
     if loaded:
         files, input_warnings = loaded
-        with st.spinner("Running the scanners and the AI review..."):
-            report = run_scan(files)
+        dynamic = st.session_state.get("run_dynamic", False)
+        message = "Running the scanners, the AI review and the sandbox tests..." if dynamic else \
+            "Running the scanners and the AI review..."
+        with st.spinner(message):
+            report = run_scan(files, dynamic=dynamic)
         ai_ran = report.pop("ai_ran")
         report.update(files=files, warnings=input_warnings + report["warnings"],
                       ai_model=last_call_info["model"] if ai_ran else "",
