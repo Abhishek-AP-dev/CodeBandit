@@ -2,12 +2,15 @@
 
 A Streamlit app that will use the Gemini API (through the `google-genai` SDK) to work with code.
 
-**Status: Phase 0 done (environment setup only).** There is no app to run yet.
+**Status: Phase 1 done.** You can paste code, click **Scan**, and get a security review back from Gemini as free text. Structured findings, scanners and the security score come in later phases.
 
 ## What's here so far
 
 | File / folder | Purpose |
 |---|---|
+| `app.py` | The Streamlit page: a code box, a Scan button, and the AI's reply |
+| `ai_client.py` | `call_model(system_prompt, user_text, temperature)`, the only file that imports `google-genai` |
+| `prompts.py` | `SYSTEM_PROMPT`, a placeholder for now ("Review this code for security problems.") |
 | `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest |
 | `.env.example` | Template for your settings: `GEMINI_API_KEY` and `GEMINI_MODEL` |
 | `config.py` | Loads `.env` and stops with a clear message if `GEMINI_API_KEY` is missing |
@@ -37,3 +40,11 @@ python -c "import config; print(config.load_settings()['model'])"
 ```
 
 This prints the model name if your key is set, or tells you the key is missing.
+
+## Run the app
+
+```powershell
+streamlit run app.py
+```
+
+Your browser opens at http://localhost:8501. Paste some code and click **Scan**. A reply usually takes a few seconds, but when Google's free tier is busy the SDK quietly retries and it can take a few minutes.
