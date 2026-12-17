@@ -104,6 +104,15 @@ def _check_call(node: ast.Call, filename: str, lines: list[str]) -> dict | None:
     return None
 
 
+def syntax_error_line(code: str) -> int | None:
+    """Return the line of the first Python syntax error, or None if the code parses."""
+    try:
+        ast.parse(code)
+    except SyntaxError as err:
+        return err.lineno or 0
+    return None
+
+
 def prescan_python(code: str, filename: str) -> tuple[list[dict], list[str]]:
     """Parse Python code with ast and return (findings for risky calls, warnings)."""
     try:

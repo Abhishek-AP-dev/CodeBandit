@@ -1,39 +1,85 @@
-"""Runs all the non-AI checks on one piece of code and collects their findings and warnings."""
+"""Runs a whole scan: non-AI checks, then the AI review, then validation, merging and the score."""
 
 import tempfile
 from pathlib import Path
 
-from analyzer import add_catalog_details
-from prescan import prescan_python, scan_secrets
+from analyzer import (
+    add_catalog_details,
+    analyze_files,
+    merge_findings,
+    validate_findings,
+)
+from inputs import is_requirements, is_unsafe_path, language_of
+from prescan import prescan_python, scan_secrets, syntax_error_line
 from scanners import run_bandit, run_pip_audit
+from scoring import compute_score
 
 
-def safe_filename(filename: str, default: str = "snippet.py") -> str:
-    """Keep only the last part of a file name, so a name like ../../evil.py can't write outside the temp folder."""
-    name = Path(filename.strip().replace("\\", "/")).name
-    return name or default
-
-
-def run_static_checks(code: str, filename: str, requirements_text: str = "") -> tuple[list[dict], list[str]]:
-    """Run the secret rules on any code, the pre-scan and Bandit on Python, and pip-audit on requirements."""
+def run_static_checks(files: dict[str, str]) -> tuple[list[dict], list[str]]:
+    """Run the secret rules on all code, the pre-scan and Bandit on Python, and pip-audit on requirements files."""
     findings, warnings = [], []
-    findings += scan_secrets(code, filename)  # Secrets can hide in any language.
-
     with tempfile.TemporaryDirectory() as tmp:
-        if filename.endswith(".py"):
-            found, warned = prescan_python(code, filename)
-            findings += found
-            warnings += warned
-            # Bandit reads files from disk, so write the pasted code into a temporary folder.
-            (Path(tmp) / filename).write_text(code, encoding="utf-8")
+        python_written = False
+        for name, text in files.items():
+            if is_unsafe_path(name):  # Checked again here, right before writing to disk.
+                warnings.append(f"{name} was skipped: unsafe file path.")
+                continue
+            target = Path(tmp) / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+
+            if is_requirements(name):
+                found, warned = run_pip_audit(str(target), display_name=name)
+                findings += found
+                warnings += warned
+                continue
+            findings += scan_secrets(text, name)  # Secrets can hide in any language.
+            if language_of(name) == "Python":
+                found, warned = prescan_python(text, name)
+                findings += found
+                warnings += warned
+                python_written = True
+        if python_written:
+            # Bandit reads files from disk, so it scans the temporary copy of every Python file at once.
             found, warned = run_bandit(tmp)
             findings += found
             warnings += warned
-        if requirements_text.strip():
-            req_path = Path(tmp) / "requirements.txt"
-            req_path.write_text(requirements_text, encoding="utf-8")
-            found, warned = run_pip_audit(str(req_path))
-            findings += found
-            warnings += warned
-
     return [add_catalog_details(f) for f in findings], warnings
+
+
+def run_scan(files: dict[str, str]) -> dict:
+    """Scan the files with every check and return the merged findings, score, warnings and removed-AI-finding count."""
+    warnings = []
+    try:
+        static_findings, static_warnings = run_static_checks(files)
+        warnings += static_warnings
+    except Exception as err:  # noqa: BLE001  A broken scanner must never stop the rest of the report.
+        static_findings = []
+        warnings.append(f"The scanners were skipped: {err}")
+
+    # Python files with syntax errors are left out of the AI review; the AI would only guess.
+    ai_files = {}
+    for name, text in files.items():
+        if is_requirements(name):
+            continue
+        bad_line = syntax_error_line(text) if language_of(name) == "Python" else None
+        if bad_line is not None:
+            warnings.append(f"Syntax error in {name}, line {bad_line}; this file was skipped by the AI review.")
+            continue
+        ai_files[name] = text
+
+    try:
+        ai_findings, ai_warnings = analyze_files(ai_files, static_findings)
+        warnings += ai_warnings
+    except SystemExit as stop:  # config.load_settings() stops when a setting in .env is wrong.
+        ai_findings = []
+        warnings.append(f"AI review skipped: {stop}")
+    except Exception as err:  # noqa: BLE001  Any AI failure still leaves the scanner results.
+        ai_findings = []
+        warnings.append(f"AI review skipped: {err}")
+
+    checked_ai, removed = validate_findings(ai_findings, ai_files)
+    findings = merge_findings(static_findings, checked_ai)
+    return {"findings": findings, "score": compute_score(findings), "warnings": warnings,
+            "removed_ai_findings": removed, "ai_ran": bool(ai_files) and not any(
+                w.startswith(("The AI service", "AI review skipped")) for w in warnings)}

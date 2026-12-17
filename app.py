@@ -1,18 +1,22 @@
-"""Streamlit page for Code Bandit AI: paste code, click Scan, see the findings table."""
+"""Streamlit page for Code Bandit AI: give it code, click Scan, read the scored security report."""
 
 import streamlit as st
 
 from ai_client import AIError, last_call_info
-from analyzer import analyze_code, sort_by_severity
-from scan import run_static_checks, safe_filename
+from inputs import InputError, file_summary, load_inputs
+from scan import run_scan
+from scoring import explain_score
+from test_plan import build_pytest_file, build_test_plan, is_valid_python
 
 SEVERITY_ICONS = {"High": "🔴 High", "Medium": "🟠 Medium", "Low": "🟡 Low"}
+UPLOAD_TYPES = ["py", "cpp", "h", "hpp", "txt", "zip"]
 
 
 def findings_to_rows(findings: list[dict]) -> list[dict]:
-    """Turn findings into table rows with friendly column names, keeping their severity order."""
+    """Turn findings into numbered table rows with friendly column names, keeping their severity order."""
     return [
         {
+            "#": number,
             "Severity": SEVERITY_ICONS.get(f["severity"], f["severity"]),
             "ID": f.get("type", ""),
             "Issue": f["name"],
@@ -24,65 +28,123 @@ def findings_to_rows(findings: list[dict]) -> list[dict]:
             "Explanation": f.get("explanation", ""),
             "Safer code": f.get("safer_code", ""),
         }
-        for f in findings
+        for number, f in enumerate(findings, start=1)
     ]
 
 
-def run_ai_review(code: str, filename: str, scanner_findings: list[dict]) -> tuple[list[dict], str | None]:
-    """Ask the AI for extra findings and return (findings, None), or ([], message) if the AI step fails."""
-    try:
-        return analyze_code(code, filename, scanner_findings), None
-    except SystemExit as stop:
-        # config.load_settings() stops here when a setting in .env is missing or wrong.
-        return [], str(stop)
-    except AIError as err:
-        # Busy server, rate limit, bad key, timeout or empty reply.
-        return [], f"AI review skipped: {err}"
-    except ValueError as err:
-        # The AI replied, but not with the JSON we asked for (Phase 5 adds a retry).
-        return [], f"AI review skipped: the response couldn't be read. {err}"
-
-
-def main():
-    """Draw the page and run every check when the Scan button is clicked."""
-    st.set_page_config(page_title="Code Bandit AI", page_icon="🛡️", layout="wide")
-    st.title("Code Bandit AI")
-    st.caption("Paste code you own and get a security review.")
-
-    filename = st.text_input("File name", value="snippet.py")
-    code = st.text_area("Your code", height=300, placeholder="Paste Python or C++ code here")
-    requirements_text = st.text_area(
-        "requirements.txt (optional)", height=100,
-        placeholder="Paste your requirements.txt to check packages for known vulnerabilities")
+def read_inputs() -> tuple[dict[str, str], list[str]] | None:
+    """Draw the input tabs and, when Scan is clicked, return the checked files and warnings (None otherwise)."""
+    paste_tab, upload_tab = st.tabs(["Paste code", "Upload files or a .zip"])
+    with paste_tab:
+        filename = st.text_input("File name", value="snippet.py")
+        code = st.text_area("Your code", height=280, placeholder="Paste Python or C++ code here")
+        requirements_text = st.text_area(
+            "requirements.txt (optional)", height=90,
+            placeholder="Paste your requirements.txt to check packages for known vulnerabilities")
+    with upload_tab:
+        uploaded = st.file_uploader(
+            "Upload .py, .cpp, .h, .hpp, requirements.txt, or one .zip of a project",
+            type=UPLOAD_TYPES, accept_multiple_files=True)
+        st.caption("Limits: 50 files, 3,000 lines in total, 200 KB per file.")
 
     if not st.button("Scan", type="primary"):
-        return
-    if not code.strip():
-        st.warning("Paste some code first.")
-        return
-    filename = safe_filename(filename)
+        return None
+    uploads = [(f.name, f.getvalue()) for f in uploaded or []]
+    try:
+        return load_inputs(code, filename, requirements_text, uploads)
+    except InputError as err:
+        st.warning(str(err))
+        return None
 
-    with st.spinner("Running the pre-scan, Bandit and pip-audit..."):
-        scanner_findings, warnings = run_static_checks(code, filename, requirements_text)
-    with st.spinner("Asking the AI for anything the scanners missed..."):
-        ai_findings, ai_problem = run_ai_review(code, filename, scanner_findings)
 
-    # If the AI step failed, the scanner results still show, with a note saying why.
-    if ai_problem:
-        st.warning(ai_problem)
-    else:
-        if last_call_info["fell_back"]:
-            st.info(f"{last_call_info['reason']} Used the local model instead.")
-        st.caption(f"AI answered by: {last_call_info['model']}")
-    for warning in warnings:
+def show_report(report: dict) -> None:
+    """Draw the score, warnings, file list and findings table from a finished scan."""
+    score = report["score"]
+    col_score, col_grade, col_counts = st.columns(3)
+    col_score.metric("Security score", f"{score['score']} / 100")
+    col_grade.metric("Grade", score["grade"])
+    col_counts.metric("Findings", len(report["findings"]),
+                      help="High, Medium and Low counts are in the breakdown below.")
+    st.caption(f"How it's worked out: {explain_score(score)}. "
+               "High = 15, Medium = 7, Low = 2 points each. A 90+, B 75+, C 60+, D 40+, else F.")
+
+    if report["ai_model"]:
+        if report["fell_back"]:
+            st.info(f"{report['fall_back_reason']} Used the local model instead.")
+        st.caption(f"AI answered by: {report['ai_model']}")
+    for warning in report["warnings"]:
         st.warning(warning)
 
-    findings = sort_by_severity(scanner_findings + ai_findings)
-    st.subheader(f"Findings ({len(findings)})")
-    if not findings:
+    with st.expander(f"Files scanned ({len(report['files'])})"):
+        st.dataframe(file_summary(report["files"]), hide_index=True, use_container_width=True)
+
+    st.subheader(f"Findings ({len(report['findings'])})")
+    if report["findings"]:
+        st.dataframe(findings_to_rows(report["findings"]), hide_index=True, use_container_width=True)
+    else:
         st.success("No issues from the catalog were found.")
+    if report["removed_ai_findings"]:
+        st.caption(f"{report['removed_ai_findings']} unverified AI findings were removed "
+                   "(wrong line, unknown file or a type outside the catalog).")
+
+
+def show_test_plan(report: dict) -> None:
+    """Offer a button that builds the AI security test plan, then show it with a download button."""
+    if not report["findings"]:
         return
-    st.dataframe(findings_to_rows(findings), use_container_width=True, hide_index=True)
+    st.subheader("Security test plan")
+    if st.button("Generate test plan"):
+        try:
+            with st.spinner("Asking the AI for security tests..."):
+                tests = build_test_plan(report["findings"], report["files"])
+            st.session_state["test_plan"] = tests
+        except AIError as err:
+            st.warning(f"Test plan skipped: {err}")
+        except ValueError:
+            st.warning("Test plan skipped: the AI response couldn't be read.")
+
+    tests = st.session_state.get("test_plan")
+    if not tests:
+        return
+    st.dataframe([{"Finding #": t["finding_id"], "Test": t["name"], "What it tests": t["what_to_test"],
+                   "Input": t["test_input"], "Expected safe behaviour": t["expected_safe_behaviour"],
+                   "How to check": t["how_to_check"]} for t in tests],
+                 hide_index=True, use_container_width=True)
+    source = build_pytest_file(tests, report["findings"])
+    if source.count("def test_") == 0:
+        st.caption("No Python findings, so there is no pytest file to download.")
+    elif is_valid_python(source):
+        st.download_button("Download test file", source, file_name="test_security.py",
+                           mime="text/x-python", on_click="ignore")
+    else:
+        st.warning("The generated test file wasn't valid Python, so it isn't offered for download.")
 
 
-main()
+def main() -> None:
+    """Draw the page, run a scan when asked, and show the saved report."""
+    st.set_page_config(page_title="Code Bandit AI", page_icon="🛡️", layout="wide")
+    st.title("Code Bandit AI")
+    st.caption("Checks code you own for security problems. Static checks only read your code; nothing is run.")
+
+    loaded = read_inputs()
+    if loaded:
+        files, input_warnings = loaded
+        with st.spinner("Running the scanners and the AI review..."):
+            report = run_scan(files)
+        ai_ran = report.pop("ai_ran")
+        report.update(files=files, warnings=input_warnings + report["warnings"],
+                      ai_model=last_call_info["model"] if ai_ran else "",
+                      fell_back=last_call_info["fell_back"], fall_back_reason=last_call_info["reason"])
+        # Saved in session_state so the report survives the next click (Streamlit reruns the script).
+        st.session_state["report"] = report
+        st.session_state.pop("test_plan", None)
+
+    if "report" in st.session_state:
+        show_report(st.session_state["report"])
+        show_test_plan(st.session_state["report"])
+
+
+try:
+    main()
+except Exception:  # noqa: BLE001  Last safety net: the user never sees a stack trace.
+    st.error("Something went wrong while drawing the page. Please try again.")

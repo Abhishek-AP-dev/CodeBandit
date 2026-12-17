@@ -1,0 +1,13 @@
+# Starts Jenkins at http://localhost:60012. Run: docker compose up --build -d
+services:
+  jenkins:
+    build:
+      context: .
+      dockerfile: Dockerfile.jenkins
+    ports:
+      - "60012:8080"
+    volumes:
+      - jenkins_home:/var/jenkins_home  # Keeps jobs and settings when the container restarts.
+
+volumes:
+  jenkins_home:

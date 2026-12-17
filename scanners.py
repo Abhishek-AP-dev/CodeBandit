@@ -31,7 +31,8 @@ def _run_tool(args: list[str], tool: str) -> tuple[str | None, str | None]:
     """Run a scanner as a subprocess and return (stdout, None), or (None, warning) if it can't run."""
     try:
         # A list of arguments and no shell=True, so file names can never be run as commands.
-        result = subprocess.run(args, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        # check=False: exit code 1 means "found problems", which is handled below, not an error.
+        result = subprocess.run(args, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
     except FileNotFoundError:
         return None, f"{tool} was skipped: it isn't installed (pip install -r requirements.txt)."
     except subprocess.TimeoutExpired:
@@ -41,6 +42,14 @@ def _run_tool(args: list[str], tool: str) -> tuple[str | None, str | None]:
         reason = (result.stderr.strip().splitlines() or ["no output"])[-1]
         return None, f"{tool} was skipped: {reason}"
     return result.stdout, None
+
+
+def _relative_name(path: Path, folder: str) -> str:
+    """Return the file's path inside the scanned folder, like "app/login.py", using forward slashes."""
+    try:
+        return path.resolve().relative_to(Path(folder).resolve()).as_posix()
+    except ValueError:
+        return path.name
 
 
 def run_bandit(folder: str) -> tuple[list[dict], list[str]]:
@@ -62,15 +71,16 @@ def run_bandit(folder: str) -> tuple[list[dict], list[str]]:
         path = Path(result["filename"])
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         findings.append(make_finding(
-            issue_type, path.name, result["line_number"], lines,
+            issue_type, _relative_name(path, folder), result["line_number"], lines,
             explanation=f"{result['issue_text']} (Bandit {result['test_id']})",
             safer_code="", source="Bandit"))
     return findings, []
 
 
-def run_pip_audit(requirements_path: str) -> tuple[list[dict], list[str]]:
+def run_pip_audit(requirements_path: str, display_name: str = "") -> tuple[list[dict], list[str]]:
     """Check the pinned packages in a requirements file for known vulnerabilities and return (findings, warnings)."""
     req_file = Path(requirements_path)
+    display_name = display_name or req_file.name
     lines = req_file.read_text(encoding="utf-8", errors="replace").splitlines()
 
     # pip-audit can only look up an exact version, so audit the pinned lines (name==1.2.3)
@@ -89,7 +99,7 @@ def run_pip_audit(requirements_path: str) -> tuple[list[dict], list[str]]:
 
     warnings = []
     if unpinned:
-        warnings.append("pip-audit only checks pinned versions (name==1.2.3). Not checked: "
+        warnings.append(f"pip-audit only checks pinned versions (name==1.2.3). Not checked in {display_name}: "
                         + ", ".join(unpinned))
     if not pinned:
         return [], warnings
@@ -118,7 +128,7 @@ def run_pip_audit(requirements_path: str) -> tuple[list[dict], list[str]]:
                        key=lambda v: [int(p) if p.isdigit() else 0 for p in v.split(".")])
         line = line_of.get(dep["name"].lower().replace("_", "-"), 0)
         findings.append(make_finding(
-            "DEP01", req_file.name, line, lines,
+            "DEP01", display_name, line, lines,
             explanation=(f"{dep['name']} {dep['version']} has {len(ids)} known "
                          f"vulnerabilit{'y' if len(ids) == 1 else 'ies'}: {', '.join(ids[:5])}"
                          f"{' and more' if len(ids) > 5 else ''}."),

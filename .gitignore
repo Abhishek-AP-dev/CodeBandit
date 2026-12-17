@@ -13,3 +13,6 @@ sandbox_runs/
 
 # Test cache
 .pytest_cache/
+
+# Linter cache
+.ruff_cache/

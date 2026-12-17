@@ -1,0 +1,3 @@
+# Linter settings for Code Bandit AI (used by `ruff check .` and the Jenkins Lint stage).
+# samples/ is deliberately insecure demo code, so it is not linted.
+extend-exclude = ["samples"]

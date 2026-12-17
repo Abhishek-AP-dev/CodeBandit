@@ -1,0 +1,7 @@
+# Streamlit settings for Code Bandit AI.
+[client]
+# Never show Python stack traces on the page; the app shows its own friendly messages.
+showErrorDetails = "none"
+
+[browser]
+gatherUsageStats = false

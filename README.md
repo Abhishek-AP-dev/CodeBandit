@@ -2,39 +2,54 @@
 
 A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a local model through Ollama, to find security problems in code you own.
 
-**Status: Phase 3 done.** Paste Python code (and optionally a `requirements.txt`), click **Scan**, and get one table of findings sorted by severity. Each finding says which check found it:
+**Status: Phase 7 done.** Paste code or upload files (or a `.zip` of a small project), click **Scan**, and get a scored security report. Then generate a security test plan and download it as a pytest file.
 
-| Check | What it looks for | Uses AI? |
-|---|---|---|
-| Pre-scan (`prescan.py`) | `eval`/`exec`, `shell=True`, `os.system`/`os.popen`, `pickle.load(s)`, unsafe `yaml.load`, `app.run(debug=True)`, MD5/SHA-1 on passwords, and hard-coded secrets | No |
-| [Bandit](https://bandit.readthedocs.io) | Known Python security problems, such as SQL built from strings | No |
-| [pip-audit](https://pypi.org/project/pip-audit/) | Packages in `requirements.txt` with known vulnerabilities (needs internet) | No |
-| AI review | Anything else in the catalog that the scanners missed | Yes |
+### How a scan works
 
-Duplicate findings, validating the AI's answers and the security score come in Phase 4.
+1. **Input checks.** File types, UTF-8 text, size limits, unsafe zip paths, and "is this really code?".
+2. **Non-AI checks.** These are exact, never make things up, and give the same answer every time.
+
+   | Check | What it looks for |
+   |---|---|
+   | Pre-scan (`prescan.py`) | `eval`/`exec`, `shell=True`, `os.system`/`os.popen`, `pickle.load(s)`, unsafe `yaml.load`, `app.run(debug=True)`, MD5/SHA-1 on passwords, and hard-coded secrets (any language) |
+   | [Bandit](https://bandit.readthedocs.io) | Known Python security problems, such as SQL built from strings |
+   | [pip-audit](https://pypi.org/project/pip-audit/) | Packages in `requirements.txt` with known vulnerabilities (needs internet) |
+
+3. **AI review.** The AI looks for anything else in the catalog, in batches that fit its token budget.
+4. **Validation.** Code drops any AI finding whose quoted line doesn't match the real line, whose file wasn't scanned, or whose type isn't in the catalog. The page says how many were removed.
+5. **Merging.** The same file, line and issue type from several checks becomes one finding, with all the sources listed in "Found by".
+6. **Score.** `100 - 15 per High - 7 per Medium - 2 per Low` (never below 0). Grade A 90+, B 75+, C 60+, D 40+, else F. Code computes this, never the AI, and the page shows the calculation.
+
+If any step fails, the report still shows what the other steps found, with a warning saying what was skipped and why.
+
+### Limits
+
+Up to 50 files, 3,000 lines in total, and 200 KB per file. Supported files: `.py`, `.cpp`, `.h`, `.hpp`, `requirements.txt`, and `.zip`. C++ files get the secret check and the AI review for now. C++ scanners come in Phase 8.
 
 ## What's here so far
 
 | File / folder | Purpose |
 |---|---|
-| `app.py` | The Streamlit page: file name, code box, optional requirements box, Scan button, and a findings table with a "Found by" column. If the AI step fails, the scanner results still show |
-| `scan.py` | Runs the secret rules, the pre-scan, Bandit and pip-audit on the pasted code and collects their findings and warnings |
-| `prescan.py` | Fast checks without AI: `ast` rules for risky Python calls, and regex rules for hard-coded secrets in any language |
-| `scanners.py` | `run_bandit(folder)` and `run_pip_audit(requirements_path)`: run each tool safely, read its JSON, and convert results to catalog findings |
-| `analyzer.py` | Numbers each code line, tells the AI what the scanners already found, asks for JSON, parses it, and adds severity from the catalog |
-| `catalog.py` | The 14 issue types the AI may report (ID, name, CWE, severity, description) |
-| `prompts.py` | `ANALYSIS_SYSTEM_PROMPT`, written in the ICCO format (Instruction, Context, Constraints, Output) |
-| `ai_client.py` | `call_model(system_prompt, user_text, temperature, json_mode)`, the only file that talks to an AI. It calls Gemini with a 60-second timeout and one retry with backoff, falls back to the local Ollama model when Gemini is busy, and turns every failure into a friendly `AIError` message |
+| `app.py` | The Streamlit page: paste or upload tabs, Scan button, score and grade, warnings, file list, findings table, and the test plan with a download button |
+| `inputs.py` | Checks and loads input: file types, UTF-8, size limits, zip reading with zip-slip protection, and the "is this code?" check |
+| `scan.py` | Runs a whole scan: non-AI checks, the AI review, validation, merging and the score |
+| `prescan.py` | Fast checks without AI: `ast` rules for risky Python calls, and regex rules for hard-coded secrets |
+| `scanners.py` | `run_bandit(folder)` and `run_pip_audit(requirements_path)`: run each tool safely, read its JSON, and convert the results to catalog findings |
+| `analyzer.py` | AI review in token-sized batches, with one retry if the JSON can't be read. Also `validate_findings()` and `merge_findings()` |
+| `scoring.py` | The security score, grade and breakdown |
+| `test_plan.py` | Asks the AI for security test cases and builds a pytest file from a fixed template |
+| `catalog.py` | The 14 issue types that may be reported (ID, name, CWE, severity, description) |
+| `prompts.py` | `ANALYSIS_SYSTEM_PROMPT` and `TEST_PLAN_SYSTEM_PROMPT`, written in the ICCO format (Instruction, Context, Constraints, Output) |
+| `ai_client.py` | `call_model(...)`, the only file that talks to an AI. Gemini with a 60-second timeout and one retry with backoff, falling back to the local Ollama model, with a friendly `AIError` for every failure |
+| `config.py` | Loads `.env`, picks the AI provider, and stops with a clear message if a needed setting is missing |
+| `.streamlit/config.toml` | Hides Python stack traces from the page |
 | `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest, requests, bandit, pip-audit |
 | `.env.example` | Template for your settings: `AI_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `OLLAMA_MODEL`, `OLLAMA_URL` |
-| `config.py` | Loads `.env`, picks the AI provider, and stops with a clear message if a needed setting is missing |
-| `.gitignore` | Keeps `.env`, `.venv/`, `__pycache__/` and `sandbox_runs/` out of git |
-| `samples/vulnerable_login.py` | A deliberately insecure demo file to scan |
-| `tests/test_analyzer.py` | Unit tests for line numbering, JSON parsing and severity sorting (no API calls) |
-| `tests/test_ai_client.py` | Unit tests for the retry, error messages and local fallback, using fake AI clients (no API calls) |
-| `tests/test_config.py` | Unit tests for choosing the AI provider |
-| `tests/test_prescan.py` | Unit tests for every pre-scan rule, including safe code that must not be reported |
-| `tests/test_scanners.py` | Runs Bandit for real (offline), and fakes pip-audit and missing tools |
+| `.gitignore` | Keeps `.env`, `.venv/`, `__pycache__/`, `sandbox_runs/` and `.ruff_cache/` out of git |
+| `Jenkinsfile`, `Dockerfile.jenkins`, `docker-compose.yml` | The CI pipeline: install, lint with ruff, run the tests |
+| `samples/vulnerable_login.py` | A deliberately insecure single file to scan |
+| `samples/sample_project/` | A deliberately insecure 5-file project to zip and upload |
+| `tests/` | 83 unit tests. `fake_ai_client.py` stands in for the AI, so the tests need no key or internet |
 
 ## Setup (Windows, PowerShell)
 
@@ -141,12 +156,46 @@ This prints which AI will be used (`gemini` or `ollama`), or tells you which set
 streamlit run app.py
 ```
 
-Your browser opens at http://localhost:8501. Paste some code (for example `samples/vulnerable_login.py`) and click **Scan**. To check packages too, paste a requirements file into the optional box. pip-audit only checks pinned lines like `requests==2.19.0` and lists any others in a warning. A reply usually takes a few seconds. If Gemini is busy (error 503) or you've hit the free-tier limit (error 429), the app retries once, then switches to the local model in `auto` mode, or shows a clear message instead of crashing. The page always says which model answered.
+Your browser opens at http://localhost:8501.
+
+- **Paste code** tab: paste a file (for example `samples/vulnerable_login.py`), give it a name ending in `.py` or `.cpp`, and optionally paste a `requirements.txt`.
+- **Upload** tab: pick several files, or one `.zip` of a project. To try it, zip the contents of `samples/sample_project/`.
+
+Click **Scan**. The report shows the score and grade, how they were worked out, any warnings, the files scanned, and the findings. pip-audit only checks pinned lines like `requests==2.19.0` and lists any others in a warning.
+
+Then click **Generate test plan** for security test cases, and **Download test file** for `test_security.py`.
+- The AI only fills in names, inputs and expected behaviour, which go into a fixed template as plain strings, so it can never add code to the file.
+- Each test starts with `pytest.skip(...)` and a TODO. Import your function, call it with `test_input`, assert the safe behaviour, then delete the skip line.
+
+If Gemini is busy (error 503) or you've hit the free-tier limit (error 429), the app retries once, then switches to the local model in `auto` mode, or shows a clear message. The page always says which model answered.
 
 ## Run the tests
 
 ```powershell
 pytest tests
+ruff check .
 ```
 
-These tests don't call Gemini, so they need no key or internet.
+The tests use a fake AI client, so they need no key or internet. `ruff` is the linter used by the CI pipeline. Install it with `pip install ruff`.
+
+## CI pipeline (Jenkins)
+
+Every change can be tested automatically, so a later phase can't quietly break an earlier one. You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) running.
+
+1. Start Jenkins (the first run downloads the Jenkins image):
+
+   ```powershell
+   docker compose up --build -d
+   ```
+
+2. Open http://localhost:60012. For the first-time password, run:
+
+   ```powershell
+   docker compose exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
+   ```
+
+3. Choose **Install suggested plugins**, and create your admin user.
+4. Click **New Item**, then **Pipeline**. Under **Pipeline**, choose **Pipeline script from SCM**, then **Git**. Enter your GitHub repo URL and branch, and set **Script Path** to `Jenkinsfile`.
+5. Click **Build Now**. The three stages, **Install dependencies**, **Lint** and **Unit tests**, should all turn green.
+
+To stop Jenkins, run `docker compose down`. Your jobs are kept in the `jenkins_home` volume.

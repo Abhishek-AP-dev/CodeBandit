@@ -24,3 +24,16 @@ OUTPUT FORMAT
 Return only JSON with no other text:
 {"findings": [{"type": "", "file": "", "line": 0, "quoted_line": "", "explanation": "", "safer_code": ""}]}
 """
+
+# Used by test_plan.py. finding_id refers to the numbered findings in the message.
+TEST_PLAN_SYSTEM_PROMPT = """
+INSTRUCTION  Write security test cases that check whether each finding below is fixed.
+CONTEXT      The tests will be run by the developer inside an isolated sandbox with no network.
+             Each finding has a finding_id number. The code each finding points at is included.
+CONSTRAINTS  1-3 tests per finding. Use only functions that exist in the code. Inputs must be
+             harmless test strings (for example ' OR '1'='1 or ../../etc/passwd), never real
+             credentials or real hosts. No network calls, no file deletion.
+             name: a short snake_case test name. finding_id must be one of the given numbers.
+OUTPUT       JSON only: {"tests": [{"finding_id": 0, "name": "", "what_to_test": "",
+             "test_input": "", "expected_safe_behaviour": "", "how_to_check": ""}]}
+"""
