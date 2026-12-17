@@ -1,22 +1,26 @@
 # Code Bandit AI
 
-A Streamlit app that will use the Gemini API (through the `google-genai` SDK) to work with code.
+A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a local model through Ollama, to find security problems in code you own.
 
-**Status: Phase 1 done.** You can paste code, click **Scan**, and get a security review back from Gemini as free text. Structured findings, scanners and the security score come in later phases.
+**Status: Phase 2 done.** Paste code, click **Scan**, and get a table of findings sorted by severity. The AI may only report issue types from a fixed catalog, and it replies in JSON that the app parses. Scanners, validation and the security score come in later phases.
 
 ## What's here so far
 
 | File / folder | Purpose |
 |---|---|
-| `app.py` | The Streamlit page: a code box, a Scan button, and the AI's reply |
-| `ai_client.py` | `call_model(system_prompt, user_text, temperature)`, the only file that imports `google-genai` |
-| `prompts.py` | `SYSTEM_PROMPT`, a placeholder for now ("Review this code for security problems.") |
-| `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest |
-| `.env.example` | Template for your settings: `GEMINI_API_KEY` and `GEMINI_MODEL` |
-| `config.py` | Loads `.env` and stops with a clear message if `GEMINI_API_KEY` is missing |
+| `app.py` | The Streamlit page: file name, code box, Scan button, and a findings table sorted High, Medium, Low |
+| `analyzer.py` | Numbers each code line, builds the prompt, asks for JSON, parses it, and adds severity from the catalog |
+| `catalog.py` | The 14 issue types the AI may report (ID, name, CWE, severity, description) |
+| `prompts.py` | `ANALYSIS_SYSTEM_PROMPT`, written in the ICCO format (Instruction, Context, Constraints, Output) |
+| `ai_client.py` | `call_model(system_prompt, user_text, temperature, json_mode)`, the only file that talks to an AI. It calls Gemini with a 60-second timeout and one retry with backoff, falls back to the local Ollama model when Gemini is busy, and turns every failure into a friendly `AIError` message |
+| `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest, requests |
+| `.env.example` | Template for your settings: `AI_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `OLLAMA_MODEL`, `OLLAMA_URL` |
+| `config.py` | Loads `.env`, picks the AI provider, and stops with a clear message if a needed setting is missing |
 | `.gitignore` | Keeps `.env`, `.venv/`, `__pycache__/` and `sandbox_runs/` out of git |
-| `samples/` | Empty for now (will hold sample code files) |
-| `tests/` | Empty for now (will hold pytest tests) |
+| `samples/vulnerable_login.py` | A deliberately insecure demo file to scan |
+| `tests/test_analyzer.py` | Unit tests for line numbering, JSON parsing and severity sorting (no API calls) |
+| `tests/test_ai_client.py` | Unit tests for the retry, error messages and local fallback, using fake AI clients (no API calls) |
+| `tests/test_config.py` | Unit tests for choosing the AI provider |
 
 ## Setup (Windows, PowerShell)
 
@@ -33,13 +37,89 @@ Then open `.env` and replace `your-key-here` with your own key from [Google AI S
 
 `GEMINI_MODEL` defaults to `gemini-3.8-flash`, a free-tier Flash model as of December 2026. If Google retires it, pick a current Flash model from the AI Studio models page.
 
+### Choosing the AI (`AI_PROVIDER` in `.env`)
+
+| Value | What happens |
+|---|---|
+| `auto` (default) | Uses Gemini. If Gemini is busy, rate-limited, times out or can't be reached, uses the local Ollama model instead and says so on the page. With no Gemini key, uses only the local model |
+| `gemini` | Gemini only. Needs `GEMINI_API_KEY` |
+| `ollama` | Local model only. No key or internet needed |
+
+## Setting up the local model (Ollama)
+
+The local model is the backup for when Gemini is busy, and it lets the app work with no key or internet. It runs on your own computer through [Ollama](https://ollama.com), a free program that downloads open AI models and serves them at `http://localhost:11434`.
+
+### 1. Install Ollama
+
+Download the Windows installer from [ollama.com/download](https://ollama.com/download) and run it. Ollama then starts by itself and runs in the background, with a llama icon in the system tray. Check it's working:
+
+```powershell
+ollama --version
+```
+
+### 2. Pick a model for your computer
+
+The default is **`qwen2.5-coder:7b`**, a model trained specially on code, which matters for spotting security bugs. The number before the `b` is how many billion parameters it has. More parameters means better reviews, but it needs more memory and runs slower.
+
+| Your computer | Model to use | Download size |
+|---|---|---|
+| NVIDIA graphics card with 8 GB or more, or 16 GB+ RAM (the default) | `qwen2.5-coder:7b` | about 4.7 GB |
+| 8 GB RAM, no separate graphics card | `qwen2.5-coder:3b` | about 1.9 GB |
+| Older or low-memory laptop | `qwen2.5-coder:1.5b` | about 1 GB |
+
+To check your computer: open Task Manager (Ctrl+Shift+Esc), go to **Performance**, and look at **Memory** for RAM and **GPU** for "Dedicated GPU memory". Models with `coder` in the name do better on this app than general chat models of the same size.
+
+### 3. Download the model
+
+```powershell
+ollama pull qwen2.5-coder:7b
+```
+
+You only do this once. To see which models you have, run `ollama list`.
+
+### 4. Tell the app which model to use
+
+Open your **`.env`** file. This is the only file you change. Set:
+
+```
+AI_PROVIDER=auto
+OLLAMA_MODEL=qwen2.5-coder:7b
+OLLAMA_URL=http://localhost:11434
+```
+
+- Use the exact name you pulled in step 3, including the part after the colon.
+- If you leave `OLLAMA_MODEL` out, the app uses `qwen2.5-coder:7b`.
+- To use only the local model, set `AI_PROVIDER=ollama`.
+- Restart the app (`streamlit run app.py`) after changing `.env`.
+
+### 5. Check it works
+
+```powershell
+ollama run qwen2.5-coder:7b "Say OK"
+ollama ps
+```
+
+The first command should answer "OK". Run `ollama ps` while it's loaded: the **PROCESSOR** column should say `100% GPU` if your graphics card is doing the work. If it says `CPU`, it still works, just more slowly.
+
+On the app page, each scan shows **"Answered by: …"**, so you can see whether Gemini or the local model replied.
+
+### If something goes wrong
+
+| Message in the app | Fix |
+|---|---|
+| "The local model isn't reachable" | Ollama isn't running. Start the Ollama app from the Start menu |
+| "The local model 'X' isn't downloaded" | Run `ollama pull X`, or fix the spelling of `OLLAMA_MODEL` in `.env` |
+| "The local model didn't answer within 180 seconds" | The model is too big for your computer. Pick a smaller one from the table |
+
+Local models are free and private, but even the 7B model finds fewer issues than Gemini.
+
 ## Check the setup
 
 ```powershell
-python -c "import config; print(config.load_settings()['model'])"
+python -c "import config; print(config.load_settings()['provider'])"
 ```
 
-This prints the model name if your key is set, or tells you the key is missing.
+This prints which AI will be used (`gemini` or `ollama`), or tells you which setting is missing.
 
 ## Run the app
 
@@ -47,4 +127,12 @@ This prints the model name if your key is set, or tells you the key is missing.
 streamlit run app.py
 ```
 
-Your browser opens at http://localhost:8501. Paste some code and click **Scan**. A reply usually takes a few seconds, but when Google's free tier is busy the SDK quietly retries and it can take a few minutes.
+Your browser opens at http://localhost:8501. Paste some code (for example `samples/vulnerable_login.py`) and click **Scan**. A reply usually takes a few seconds. If Gemini is busy (error 503) or you've hit the free-tier limit (error 429), the app retries once, then switches to the local model in `auto` mode, or shows a clear message instead of crashing. The page always says which model answered.
+
+## Run the tests
+
+```powershell
+pytest tests
+```
+
+These tests don't call Gemini, so they need no key or internet.
