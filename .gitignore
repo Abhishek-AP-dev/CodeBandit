@@ -1,0 +1,15 @@
+# Secrets: your real API key lives here, never commit it
+.env
+
+# Virtual environment (rebuilt from requirements.txt)
+.venv/
+
+# Python bytecode caches
+__pycache__/
+*.pyc
+
+# Temporary folders where generated code gets run
+sandbox_runs/
+
+# Test cache
+.pytest_cache/
