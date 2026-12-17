@@ -2,7 +2,8 @@
 
 import fake_ai_client
 
-from scan import run_scan
+from inputs import load_inputs
+from scan import run_scan, run_static_checks
 
 APP = 'import os\nname = input()\nopen("uploads/" + name)\nos.system("ls " + name)\n'
 
@@ -37,3 +38,12 @@ def test_ai_failure_still_shows_scanner_results(monkeypatch):
     report = run_scan({"app.py": APP})
     assert [f["type"] for f in report["findings"]] == ["SEC03"]
     assert any("didn't respond" in w for w in report["warnings"])
+
+
+def test_windows_line_endings_keep_bandit_lines_right():
+    """A file with \r\n line endings (any file saved on Windows) gets the same line numbers from every check."""
+    code = "import sqlite3\r\n\r\n\r\ndef q(conn, name):\r\n    return conn.execute(\"SELECT * FROM t WHERE n = '%s'\" % name)\r\n"
+    files, _ = load_inputs(uploads=[("db.py", code.encode())])
+    assert "\r" not in files["db.py"]
+    findings, _ = run_static_checks(files)
+    assert [(f["type"], f["line"]) for f in findings if f["source"] == "Bandit"] == [("SEC02", 5)]

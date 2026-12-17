@@ -46,10 +46,16 @@ def is_unsafe_path(name: str) -> bool:
             or ".." in PurePosixPath(clean).parts)
 
 
+def normalize_newlines(text: str) -> str:
+    """Turn Windows (\r\n) and old Mac (\r) line endings into \n, so every tool counts lines the same way."""
+    # Without this, a Windows file written back to disk gets \r\r\n, and Bandit counts each line twice.
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def decode_text(name: str, data: bytes) -> str:
-    """Turn file bytes into text, refusing files that aren't UTF-8 text."""
+    """Turn file bytes into text with \n line endings, refusing files that aren't UTF-8 text."""
     try:
-        return data.decode("utf-8")
+        return normalize_newlines(data.decode("utf-8"))
     except UnicodeDecodeError as err:
         raise InputError(f"{name} isn't UTF-8 text. {TYPE_MESSAGE}") from err
 
@@ -100,9 +106,9 @@ def load_inputs(pasted_code: str = "", pasted_name: str = "snippet.py", pasted_r
         name = PurePosixPath(pasted_name.strip().replace("\\", "/")).name or "snippet.py"
         if language_of(name) in (None, "Requirements"):
             raise InputError(f"{name}: {TYPE_MESSAGE}")
-        files[name] = pasted_code
+        files[name] = normalize_newlines(pasted_code)
     if pasted_requirements.strip():
-        files["requirements.txt"] = pasted_requirements
+        files["requirements.txt"] = normalize_newlines(pasted_requirements)
 
     for name, data in uploads or []:
         if name.lower().endswith(".zip"):

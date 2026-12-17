@@ -13,7 +13,7 @@ API_KEY = "sk-demo-1234567890abcdef"  # fake demo value
 
 def login(username, password):
     conn = sqlite3.connect("users.db")
-    query = "SELECT * FROM users WHERE name = '" + username + "' AND pw = '" + password + "'"
+    query = f"SELECT * FROM users WHERE name = '{username}' AND pw = '{password}'"
     return conn.execute(query).fetchone()
 
 
@@ -35,12 +35,6 @@ def ping():
 def load_session():
     return str(pickle.loads(request.data))
 
-
-@app.route("/file")
-def read_file():
-    name = request.args.get("name")
-    with open("uploads/" + name) as f:
-        return f.read()
 
 
 if __name__ == "__main__":
