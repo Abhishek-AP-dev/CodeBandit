@@ -2,18 +2,30 @@
 
 A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a local model through Ollama, to find security problems in code you own.
 
-**Status: Phase 2 done.** Paste code, click **Scan**, and get a table of findings sorted by severity. The AI may only report issue types from a fixed catalog, and it replies in JSON that the app parses. Scanners, validation and the security score come in later phases.
+**Status: Phase 3 done.** Paste Python code (and optionally a `requirements.txt`), click **Scan**, and get one table of findings sorted by severity. Each finding says which check found it:
+
+| Check | What it looks for | Uses AI? |
+|---|---|---|
+| Pre-scan (`prescan.py`) | `eval`/`exec`, `shell=True`, `os.system`/`os.popen`, `pickle.load(s)`, unsafe `yaml.load`, `app.run(debug=True)`, MD5/SHA-1 on passwords, and hard-coded secrets | No |
+| [Bandit](https://bandit.readthedocs.io) | Known Python security problems, such as SQL built from strings | No |
+| [pip-audit](https://pypi.org/project/pip-audit/) | Packages in `requirements.txt` with known vulnerabilities (needs internet) | No |
+| AI review | Anything else in the catalog that the scanners missed | Yes |
+
+Duplicate findings, validating the AI's answers and the security score come in Phase 4.
 
 ## What's here so far
 
 | File / folder | Purpose |
 |---|---|
-| `app.py` | The Streamlit page: file name, code box, Scan button, and a findings table sorted High, Medium, Low |
-| `analyzer.py` | Numbers each code line, builds the prompt, asks for JSON, parses it, and adds severity from the catalog |
+| `app.py` | The Streamlit page: file name, code box, optional requirements box, Scan button, and a findings table with a "Found by" column. If the AI step fails, the scanner results still show |
+| `scan.py` | Runs the secret rules, the pre-scan, Bandit and pip-audit on the pasted code and collects their findings and warnings |
+| `prescan.py` | Fast checks without AI: `ast` rules for risky Python calls, and regex rules for hard-coded secrets in any language |
+| `scanners.py` | `run_bandit(folder)` and `run_pip_audit(requirements_path)`: run each tool safely, read its JSON, and convert results to catalog findings |
+| `analyzer.py` | Numbers each code line, tells the AI what the scanners already found, asks for JSON, parses it, and adds severity from the catalog |
 | `catalog.py` | The 14 issue types the AI may report (ID, name, CWE, severity, description) |
 | `prompts.py` | `ANALYSIS_SYSTEM_PROMPT`, written in the ICCO format (Instruction, Context, Constraints, Output) |
 | `ai_client.py` | `call_model(system_prompt, user_text, temperature, json_mode)`, the only file that talks to an AI. It calls Gemini with a 60-second timeout and one retry with backoff, falls back to the local Ollama model when Gemini is busy, and turns every failure into a friendly `AIError` message |
-| `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest, requests |
+| `requirements.txt` | Python packages: streamlit, google-genai, python-dotenv, pytest, requests, bandit, pip-audit |
 | `.env.example` | Template for your settings: `AI_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `OLLAMA_MODEL`, `OLLAMA_URL` |
 | `config.py` | Loads `.env`, picks the AI provider, and stops with a clear message if a needed setting is missing |
 | `.gitignore` | Keeps `.env`, `.venv/`, `__pycache__/` and `sandbox_runs/` out of git |
@@ -21,6 +33,8 @@ A Streamlit app that uses the Gemini API (through the `google-genai` SDK), or a 
 | `tests/test_analyzer.py` | Unit tests for line numbering, JSON parsing and severity sorting (no API calls) |
 | `tests/test_ai_client.py` | Unit tests for the retry, error messages and local fallback, using fake AI clients (no API calls) |
 | `tests/test_config.py` | Unit tests for choosing the AI provider |
+| `tests/test_prescan.py` | Unit tests for every pre-scan rule, including safe code that must not be reported |
+| `tests/test_scanners.py` | Runs Bandit for real (offline), and fakes pip-audit and missing tools |
 
 ## Setup (Windows, PowerShell)
 
@@ -127,7 +141,7 @@ This prints which AI will be used (`gemini` or `ollama`), or tells you which set
 streamlit run app.py
 ```
 
-Your browser opens at http://localhost:8501. Paste some code (for example `samples/vulnerable_login.py`) and click **Scan**. A reply usually takes a few seconds. If Gemini is busy (error 503) or you've hit the free-tier limit (error 429), the app retries once, then switches to the local model in `auto` mode, or shows a clear message instead of crashing. The page always says which model answered.
+Your browser opens at http://localhost:8501. Paste some code (for example `samples/vulnerable_login.py`) and click **Scan**. To check packages too, paste a requirements file into the optional box. pip-audit only checks pinned lines like `requests==2.19.0` and lists any others in a warning. A reply usually takes a few seconds. If Gemini is busy (error 503) or you've hit the free-tier limit (error 429), the app retries once, then switches to the local model in `auto` mode, or shows a clear message instead of crashing. The page always says which model answered.
 
 ## Run the tests
 

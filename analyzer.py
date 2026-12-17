@@ -3,7 +3,7 @@
 import json
 import re
 
-from ai_client import call_model
+from ai_client import call_model, last_call_info
 from catalog import SEVERITY_RANK, catalog_for_prompt, get_issue
 from prompts import ANALYSIS_SYSTEM_PROMPT
 
@@ -24,7 +24,7 @@ def build_system_prompt() -> str:
 
 
 def build_user_message(numbered_code: str, scanner_findings: list | None = None) -> str:
-    """Combine scanner findings (none until Phase 3) and the numbered code into one message."""
+    """Combine the scanner findings and the numbered code into one message."""
     scanner_text = json.dumps(scanner_findings) if scanner_findings else "none"
     return f"SCANNER FINDINGS:\n{scanner_text}\n\nCODE:\n{numbered_code}"
 
@@ -61,20 +61,30 @@ def add_catalog_details(finding: dict) -> dict:
 
 
 def sort_by_severity(findings: list[dict]) -> list[dict]:
-    """Sort findings High, Medium, Low (unknown last), then by line number."""
+    """Sort findings High, Medium, Low (unknown last), then by file and line number."""
     return sorted(
         findings,
-        key=lambda f: (SEVERITY_RANK.get(f["severity"], 99), int(f.get("line") or 0)),
+        key=lambda f: (SEVERITY_RANK.get(f["severity"], 99), str(f.get("file", "")), int(f.get("line") or 0)),
     )
 
 
-def analyze_code(code: str, filename: str = "snippet.py") -> list[dict]:
-    """Run the full AI review on one piece of code and return its findings sorted by severity."""
+def _short_for_prompt(finding: dict) -> dict:
+    """Keep only what the AI needs to know a scanner already reported this issue."""
+    return {k: finding.get(k) for k in ("type", "file", "line", "source")}
+
+
+def analyze_code(code: str, filename: str = "snippet.py", scanner_findings: list | None = None) -> list[dict]:
+    """Run the AI review on one piece of code, telling it what scanners already found, and return its findings."""
+    already_found = [_short_for_prompt(f) for f in scanner_findings or []]
     reply = call_model(
         build_system_prompt(),
-        build_user_message(number_lines(code, filename)),
+        build_user_message(number_lines(code, filename), already_found),
         temperature=ANALYSIS_TEMPERATURE,
         json_mode=True,
     )
-    findings = [add_catalog_details(f) for f in parse_findings(reply)]
+    source = f"AI ({last_call_info['model'].split(' ')[0]})"  # e.g. "AI (gemini-3.8-flash)"
+    findings = []
+    for finding in parse_findings(reply):
+        finding["source"] = source
+        findings.append(add_catalog_details(finding))
     return sort_by_severity(findings)
